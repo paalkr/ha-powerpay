@@ -25,6 +25,7 @@ def mock_client():
     client = AsyncMock()
     client.firebase_uid = MOCK_UID
     client.async_get_active_sessions = AsyncMock(return_value=[])
+    client.async_get_session_history = AsyncMock(return_value=[])
     client.async_get_session_consumption = AsyncMock(return_value=[])
     return client
 

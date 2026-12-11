@@ -8,15 +8,10 @@ CONF_SITE_ID = "site_id"
 CONF_DEVICE_ID = "device_id"
 CONF_OUTLETS = "outlets"
 
-# Firebase configuration for PowerPay
-FIREBASE_API_KEY = "AIzaSyAJIGt9onPpun0xIhTnlpL6PX1-Ahm0EPs"
-FIREBASE_AUTH_URL = "https://identitytoolkit.googleapis.com/v1"
-FIREBASE_TOKEN_URL = "https://securetoken.googleapis.com/v1/token"
-
-# PowerPay REST API bases. The web app calls these directly with the Firebase
-# ID token (python API: `token` header; fastify report API: Bearer auth).
-POWERPAY_API_BASE = "https://api.powerpay.no/api/v1"
-POWERPAY_FASTIFY_BASE = "https://api.powerpay.no/report/api"
+# PowerPay gateway: Keycloak sign-in + cookie session; REST APIs behind it.
+POWERPAY_GATEWAY = "https://identity.powerpay.no"
+POWERPAY_API_BASE = f"{POWERPAY_GATEWAY}/api/v1"
+POWERPAY_FASTIFY_BASE = f"{POWERPAY_GATEWAY}/report"
 
 # Polling intervals (seconds)
 SCAN_INTERVAL_ACTIVE = 60

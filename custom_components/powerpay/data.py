@@ -51,6 +51,15 @@ class PowerPayDeviceData:
 
 
 @dataclass
+class PowerPayCompletedSession:
+    """Final values for the latest completed session on an outlet."""
+
+    energy_kwh: float | None
+    billed_cost: float | None
+    currency: str
+
+
+@dataclass
 class PowerPayData:
     """Container for all PowerPay data."""
 
@@ -60,3 +69,6 @@ class PowerPayData:
     monthly_billing: float = 0.0
     monthly_currency: str = "NOK"
     unbilled_consumption: float = 0.0
+    completed_sessions: dict[tuple[str, int], PowerPayCompletedSession] = field(
+        default_factory=dict
+    )
