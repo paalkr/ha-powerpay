@@ -1,14 +1,17 @@
 # PowerPay Home Assistant Integration
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz)
-[![Tests](https://github.com/paalkr/ha-powerpay/actions/workflows/tests.yml/badge.svg)](https://github.com/paalkr/ha-powerpay/actions/workflows/tests.yml)
+[![Upstream tests](https://github.com/paalkr/ha-powerpay/actions/workflows/tests.yml/badge.svg)](https://github.com/paalkr/ha-powerpay/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Custom [Home Assistant](https://www.home-assistant.io/) integration for [PowerPay](https://app.powerpay.no/) — a power management service for harbours and camping sites across Scandinavia and Europe.
 
 ## Features
 
+- PowerPay Gateway sign-in using your PowerPay email and password
 - Real-time power consumption monitoring
+- Start time and configured energy and spending limits for the active session
+- Metered energy and billed cost for the last completed session on each configured outlet
 - Calculated and billed cost tracking with full transparency
 - Monthly billing from PowerPay invoices
 - Start and stop power sessions from Home Assistant
@@ -21,7 +24,7 @@ Custom [Home Assistant](https://www.home-assistant.io/) integration for [PowerPa
 
 1. Open HACS in your Home Assistant instance
 2. Click the three dots menu (top right) → **Custom repositories**
-3. Add `https://github.com/paalkr/ha-powerpay` with category **Integration**
+3. Add `https://github.com/Superzite/ha-powerpay` with category **Integration**
 4. Click **Download**
 5. Restart Home Assistant
 
@@ -44,6 +47,12 @@ To change settings later, use the 3-dot menu → **Reconfigure** on the integrat
 
 The integration polls PowerPay every **60 seconds** when a session is active, and every **5 minutes** when idle. You can adjust this in the integration's options (3-dot menu → **Configure**), with a range of 30–600 seconds.
 
+## Export session and payment history
+
+Press **Export session and payment history** on the **PowerPay Account** device. Home Assistant posts a notification with the path to a private ZIP in `/config/powerpay_exports/`. Retrieve the file from your Home Assistant configuration folder.
+
+The ZIP contains CSV files for sessions, tariff periods, session lines, invoices, payment lines, and available transactions. Exports use the account already configured in Home Assistant. Check `export.json` for any pagination limits reported during export.
+
 ## Sensors
 
 ### Per outlet (on the device)
@@ -56,8 +65,15 @@ The integration polls PowerPay every **60 seconds** when a session is active, an
 | **Session billed cost** | NOK* | API: `price_basis.amount.value` (øre→NOK) | What PowerPay currently considers the billable amount. Increases in steps of `price_per_kwh` each time a full kWh is consumed. Matches "Totalt skyldig beløp" in the app. |
 | **Price per kWh** | NOK/kWh* | API: `price_set.model_string` | The electricity price for this outlet's subscription plan. |
 | **Session duration** | hours | API: `duration` (ms→hours) | How long the current session has been running. |
+| **Session start** | Date and time | API: `start_ts` | Start time of the active session. |
+| **Session energy limit** | kWh | API: `energy_limit` | Energy limit when PowerPay reports one for the active session. |
+| **Session cost limit** | NOK* | API: `cost_limit` | Spending limit when PowerPay reports one for the active session. |
+| **Last completed session energy** | kWh | API: session history | Metered energy from the most recent completed session on this outlet. |
+| **Last completed session cost** | NOK* | API: session history | Billed cost for that session, when available. |
 | **Outlet active** | on/off | API: session exists | Binary sensor indicating whether the outlet has an active session. |
 | **Outlet** | on/off | Switch | Turn the outlet on (start a new session) or off (end the active session). |
+
+The last completed session values remain visible when the outlet is off.
 
 *\* Currency depends on the location — NOK for Norway, SEK for Sweden, etc.*
 
@@ -65,7 +81,7 @@ The integration polls PowerPay every **60 seconds** when a session is active, an
 
 | Sensor | Unit | Source | Description |
 |--------|------|--------|-------------|
-| **Monthly billing** | NOK* | API: `purchases` endpoint | Total amount billed by PowerPay in the current calendar month. Sums all Stripe invoices by their billing date, plus the billed cost of any active session. See billing section below. |
+| **Monthly billing** | NOK* | API: `purchases` endpoint | Total amount billed by PowerPay in the current calendar month. Sums paid Stripe invoices by their billing date. See billing section below. |
 | **Unbilled consumption** | NOK* | Calculated: sum of session costs | Running total of energy costs from active sessions that haven't been invoiced yet. Shows what the next bill will include at minimum. Drops to 0 after billing. |
 | **Active sessions** | count | API: session count | Number of currently active sessions across all configured outlets. |
 
@@ -98,12 +114,9 @@ The calculated cost is always ≥ the billed cost. The difference shrinks as you
 
 ## Technical details
 
-PowerPay has no documented public API. This integration uses the same private REST API the web app talks to:
+The integration signs in to PowerPay Gateway (`identity.powerpay.no`) with your PowerPay email and password. It reuses the authenticated session to fetch outlet, session, and billing data and signs in again if the gateway rejects the session.
 
-1. **Firebase Authentication** — Signs in with your email/password to get an ID token
-2. **Data fetching** — Calls the PowerPay REST API (`api.powerpay.no`) directly with the Firebase token to fetch session, device, and billing data
-
-The Firebase token is refreshed automatically before it expires.
+Recent session history supplies the two last-completed-session sensors. The integration refreshes it at startup, about every five minutes, and when it detects that an active session has ended.
 
 ### API data units
 
@@ -120,7 +133,7 @@ The Firebase token is refreshed automatically before it expires.
 ## Known limitations
 
 - **Session start may not work for all outlets** — Starting a session requires a valid subscription and payment method. Some outlets may reject sessions due to hardware or configuration issues.
-- **No historical data import** — Only the current session and monthly billing are tracked. Past session details are not imported.
+- **Limited session history** — The integration shows the last completed session per configured outlet. It does not import full session history into Home Assistant.
 - **Unofficial API** — This relies on PowerPay's private API, which can change without notice. A major backend change may require an integration update.
 - **Billing rounds to whole kWh** — The session billed cost lags behind actual consumption until the next full kWh is reached.
 

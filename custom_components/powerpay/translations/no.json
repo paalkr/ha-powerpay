@@ -42,12 +42,20 @@
       "session_energy": { "name": "Øktforbruk" },
       "session_cost": { "name": "Øktkostnad" },
       "session_duration": { "name": "Øktvarighet" },
+      "session_started": { "name": "Øktstart" },
+      "session_energy_limit": { "name": "Energigrense for økten" },
+      "session_cost_limit": { "name": "Kostnadsgrense for økten" },
+      "last_session_energy": { "name": "Energi i siste avsluttede økt" },
+      "last_session_cost": { "name": "Kostnad for siste avsluttede økt" },
       "price_per_kwh": { "name": "Pris per kWh" },
       "monthly_cost": { "name": "Månedlig kostnad" },
       "active_sessions": { "name": "Aktive økter" }
     },
     "binary_sensor": {
       "outlet_active": { "name": "Uttak aktivt" }
+    },
+    "button": {
+      "export_history": { "name": "Eksporter økt- og betalingshistorikk" }
     },
     "switch": {
       "outlet_switch": { "name": "Uttak" }

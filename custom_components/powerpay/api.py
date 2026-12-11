@@ -1,28 +1,26 @@
 """PowerPay API client.
 
-Handles Firebase authentication and data fetching through PowerPay's REST API.
+PowerPay replaced Firebase token auth with its own gateway (identity.powerpay.no):
+sign-in is a Keycloak form (login.powerpay.no) that ends with a ``__Host-pp_session``
+cookie on identity.powerpay.no, and all API calls are made with that cookie.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import logging
+import re
 import time
 from typing import Any
 
 import aiohttp
 
-from .const import (
-    API_TIMEOUT,
-    FIREBASE_API_KEY,
-    FIREBASE_AUTH_URL,
-    FIREBASE_TOKEN_URL,
-    POWERPAY_API_BASE,
-    POWERPAY_FASTIFY_BASE,
-    TOKEN_REFRESH_BUFFER,
-)
+from .const import API_TIMEOUT, POWERPAY_API_BASE, POWERPAY_FASTIFY_BASE, POWERPAY_GATEWAY
 
 _LOGGER = logging.getLogger(__name__)
+
+_FORM_RE = re.compile(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"')
 
 
 class PowerPayAuthError(Exception):
@@ -34,14 +32,7 @@ class PowerPayConnectionError(Exception):
 
 
 class PowerPayApiClient:
-    """Client for the PowerPay API.
-
-    PowerPay has no documented public API, but the web app talks to a REST API
-    at api.powerpay.no, authenticated with the Firebase ID token. This client:
-    1. Signs in with Firebase (email/password) and refreshes the token
-    2. Calls the python API (api/v1, `token` header) and the fastify report API
-       (report/api, Bearer auth) directly
-    """
+    """Client for the PowerPay API (cookie session via the PowerPay gateway)."""
 
     def __init__(
         self,
@@ -54,18 +45,16 @@ class PowerPayApiClient:
         self._password = password
         self._session = session
         self._owns_session = session is None
-        self._firebase_id_token: str | None = None
-        self._firebase_refresh_token: str | None = None
-        self._firebase_uid: str | None = None
-        self._firebase_token_expires: float = 0
+        self._uid: str | None = None
+        self._reported_session_shape = False
 
     @property
     def firebase_uid(self) -> str | None:
-        """Return the Firebase user ID."""
-        return self._firebase_uid
+        """Return the PowerPay user ID (same value as the old Firebase uid)."""
+        return self._uid
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
-        """Get or create an aiohttp session."""
+        """Get or create an aiohttp session (needs its own cookie jar)."""
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
                 cookie_jar=aiohttp.CookieJar(),
@@ -75,77 +64,49 @@ class PowerPayApiClient:
         return self._session
 
     async def async_authenticate(self) -> None:
-        """Authenticate with Firebase (email/password sign-in).
-
-        The REST API authenticates per-request with the Firebase ID token, so
-        sign-in is all that's needed up front.
-        """
-        await self._async_firebase_sign_in()
-
-    async def _async_firebase_sign_in(self) -> None:
-        """Sign in with Firebase using email/password."""
+        """Sign in through the gateway's Keycloak login form."""
         session = await self._ensure_session()
-        url = f"{FIREBASE_AUTH_URL}/accounts:signInWithPassword"
-        params = {"key": FIREBASE_API_KEY}
-        payload = {
-            "email": self._email,
-            "password": self._password,
-            "returnSecureToken": True,
-        }
-
+        session.cookie_jar.clear()
         try:
-            async with session.post(url, params=params, json=payload) as resp:
-                data = await resp.json()
-                if resp.status != 200:
-                    error_message = data.get("error", {}).get("message", "Unknown error")
-                    _LOGGER.error("Firebase sign-in failed: %s", error_message)
-                    raise PowerPayAuthError(f"Firebase sign-in failed: {error_message}")
+            async with session.get(
+                f"{POWERPAY_GATEWAY}/auth/login", params={"return_to": "/home"}
+            ) as resp:
+                page = await resp.text()
+            match = _FORM_RE.search(page)
+            if not match:
+                _LOGGER.error(
+                    "PowerPay login form not found (status=%s, length=%d)",
+                    resp.status,
+                    len(page),
+                )
+                raise PowerPayConnectionError("PowerPay login form not found")
+            action = html.unescape(match.group(1))
 
-                self._firebase_id_token = data["idToken"]
-                self._firebase_refresh_token = data["refreshToken"]
-                self._firebase_uid = data["localId"]
-                self._firebase_token_expires = time.time() + int(data.get("expiresIn", 3600))
-                _LOGGER.debug("Firebase sign-in successful for uid=%s", self._firebase_uid)
+            async with session.post(
+                action,
+                data={"username": self._email, "password": self._password, "credentialId": ""},
+            ) as resp:
+                body = await resp.text()
+                _LOGGER.debug("PowerPay login submit ended with HTTP %s", resp.status)
+                if "kc-form-login" in body or "login-actions/authenticate" in str(resp.url):
+                    raise PowerPayAuthError(
+                        "PowerPay sign-in failed (wrong email/password or extra step required)"
+                    )
+
+            async with session.get(f"{POWERPAY_GATEWAY}/auth/session") as resp:
+                data = await resp.json(content_type=None)
         except aiohttp.ClientError as err:
-            raise PowerPayConnectionError(f"Cannot connect to Firebase: {err}") from err
+            _LOGGER.error("PowerPay sign-in connection error: %s", type(err).__name__)
+            raise PowerPayConnectionError("Cannot connect to PowerPay") from None
+        except (ValueError, TypeError) as err:
+            _LOGGER.error("PowerPay sign-in returned unexpected data: %s", type(err).__name__)
+            raise PowerPayConnectionError("Unexpected PowerPay response") from None
 
-    async def _async_firebase_refresh(self) -> None:
-        """Refresh the Firebase ID token using the refresh token."""
-        if not self._firebase_refresh_token:
-            raise PowerPayAuthError("No refresh token available")
-
-        session = await self._ensure_session()
-        url = FIREBASE_TOKEN_URL
-        params = {"key": FIREBASE_API_KEY}
-        payload = {
-            "grant_type": "refresh_token",
-            "refresh_token": self._firebase_refresh_token,
-        }
-
-        try:
-            async with session.post(url, params=params, data=payload) as resp:
-                data = await resp.json()
-                if resp.status != 200:
-                    _LOGGER.error("Firebase token refresh failed: %s", data)
-                    raise PowerPayAuthError("Firebase token refresh failed")
-
-                self._firebase_id_token = data["id_token"]
-                self._firebase_refresh_token = data["refresh_token"]
-                self._firebase_uid = data["user_id"]
-                self._firebase_token_expires = time.time() + int(data.get("expires_in", 3600))
-                _LOGGER.debug("Firebase token refreshed successfully")
-        except aiohttp.ClientError as err:
-            raise PowerPayConnectionError(f"Cannot refresh Firebase token: {err}") from err
-
-    async def _async_ensure_authenticated(self) -> None:
-        """Ensure we have a valid Firebase token, refreshing if near expiry."""
-        if not self._firebase_id_token:
-            await self.async_authenticate()
-            return
-
-        if time.time() > self._firebase_token_expires - TOKEN_REFRESH_BUFFER:
-            _LOGGER.debug("Firebase token approaching expiry, refreshing")
-            await self._async_firebase_refresh()
+        if not isinstance(data, dict) or not data.get("authenticated"):
+            _LOGGER.error("PowerPay sign-in produced no session")
+            raise PowerPayAuthError("PowerPay sign-in did not create a session")
+        self._uid = (data.get("user") or {}).get("pp_uid")
+        _LOGGER.debug("PowerPay sign-in successful")
 
     async def async_server_action(
         self,
@@ -158,51 +119,33 @@ class PowerPayApiClient:
         other_options: dict | None = None,
         _retry: bool = True,
     ) -> Any:
-        """Call a PowerPay REST API endpoint.
+        """Call a PowerPay REST API endpoint with the session cookie.
 
-        PowerPay's web app talks to two backends, authenticated with the
-        Firebase ID token:
-        - the "python" API at api/v1 (token in a `token` header)
-        - the "fastify" report API at report/api (Bearer auth)
-
-        The request URL is ``{base}{api_namespace_path}/{endpoint}`` plus query
-        params. ``other_options`` is accepted for call-site compatibility but no
-        longer maps to anything (it configured the old server-action proxy).
+        ``other_options`` is accepted for call-site compatibility only.
         """
-        await self._async_ensure_authenticated()
         session = await self._ensure_session()
+        if self._uid is None:
+            await self.async_authenticate()
 
-        if api_name == "fastify":
-            base = POWERPAY_FASTIFY_BASE
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._firebase_id_token}",
-            }
-        else:
-            base = POWERPAY_API_BASE
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "token": self._firebase_id_token or "",
-            }
+        base = POWERPAY_FASTIFY_BASE if api_name == "fastify" else POWERPAY_API_BASE
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if method.upper() in ("DELETE", "PATCH", "POST", "PUT"):
+            headers["X-PowerPay-Request"] = "browser"
+            # The gateway rejects state-changing calls without a browser-like origin.
+            headers["Origin"] = "https://app.powerpay.no"
+            headers["Referer"] = "https://app.powerpay.no/"
 
         url = f"{base}{api_namespace_path}"
         if endpoint:
             url += f"/{endpoint}"
-
         params = {k: str(v) for k, v in (query_params or {}).items() if v is not None}
 
         try:
             async with session.request(
-                method,
-                url,
-                headers=headers,
-                params=params,
-                json=body if body is not None else None,
+                method, url, headers=headers, params=params, json=body
             ) as resp:
                 if resp.status in (401, 403) and _retry:
-                    _LOGGER.warning("API returned %d, re-authenticating", resp.status)
+                    _LOGGER.warning("API returned %d, signing in again", resp.status)
                     await self.async_authenticate()
                     return await self.async_server_action(
                         api_name,
@@ -216,37 +159,25 @@ class PowerPayApiClient:
                     )
 
                 response_text = await resp.text()
-
                 if resp.status != 200:
                     _LOGGER.error(
-                        "API call failed: status=%d, url=%s, body=%s",
+                        "API call failed: status=%d",
                         resp.status,
-                        url,
-                        response_text[:500],
                     )
                     raise PowerPayConnectionError(f"API call failed with status {resp.status}")
-
                 if not response_text:
                     return None
-
                 try:
                     data = json.loads(response_text)
                 except (json.JSONDecodeError, ValueError) as err:
                     raise PowerPayConnectionError(f"Could not parse API response: {err}") from err
-
                 return self._unwrap(data)
-
-        except aiohttp.ClientError as err:
-            raise PowerPayConnectionError(f"API request failed: {err}") from err
+        except aiohttp.ClientError:
+            raise PowerPayConnectionError("PowerPay API request failed") from None
 
     @staticmethod
     def _unwrap(data: Any) -> Any:
-        """Unwrap the fastify ag-Grid envelope; pass python responses through.
-
-        The python API (api/v1) returns bare JSON (list or dict). The fastify
-        report API wraps ag-Grid results as
-        ``{"success": ..., "rowIdKey": ..., "data": {"rowData": [...], "rowCount": N}}``.
-        """
+        """Unwrap the fastify ag-Grid envelope; pass python responses through."""
         if isinstance(data, dict):
             inner = data.get("data")
             if isinstance(inner, dict) and "rowData" in inner:
@@ -270,6 +201,39 @@ class PowerPayApiClient:
             query_params={"expand": "photo"},
             other_options={"cache": "no-store"},
         )
+
+        if not self._reported_session_shape:
+            self._reported_session_shape = True
+            data = result.get("data") if isinstance(result, dict) else None
+            rows = data if isinstance(data, list) else result
+            first = rows[0] if isinstance(rows, list) and rows else rows
+            fields = (
+                "session_id",
+                "device_id",
+                "device_details",
+                "outlet_index",
+                "outlet_id",
+                "archived",
+                "status",
+                "power",
+                "start_energy",
+                "end_energy",
+                "duration",
+                "price_set",
+                "price_basis",
+            )
+            _LOGGER.warning(
+                "PowerPay session response: root=%s data=%s size=%s row_fields=%s",
+                type(result).__name__,
+                type(data).__name__,
+                len(rows) if isinstance(rows, list) else None,
+                {key: type(first[key]).__name__ for key in fields if key in first}
+                if isinstance(first, dict)
+                else {},
+            )
+
+        if isinstance(result, dict) and "session_id" not in result:
+            result = result.get("data", result)
 
         if result is None:
             return []
@@ -322,10 +286,6 @@ class PowerPayApiClient:
             endpoint="sites",
             method="GET",
             api_namespace_path="/enduser",
-            other_options={
-                "fetchCacheRevalidationTime": 300,
-                "isPublicEndpoint": True,
-            },
         )
 
         if isinstance(result, list):
@@ -345,9 +305,11 @@ class PowerPayApiClient:
             other_options={"cache": "no-store"},
         )
 
+        if isinstance(result, dict) and "data" in result and result.get("success") is not False:
+            result = result["data"]
         if isinstance(result, list):
             return [s for s in result if isinstance(s, dict)]
-        return []
+        raise PowerPayConnectionError("Unexpected PowerPay session history response")
 
     async def async_get_user_privileges(self) -> dict | None:
         """Get user privileges from the fastify backend."""
@@ -368,7 +330,7 @@ class PowerPayApiClient:
                         "userPrivilege.userId": {
                             "filterType": "text",
                             "type": "equals",
-                            "filter": self._firebase_uid,
+                            "filter": self._uid,
                         }
                     },
                     "sortModel": [],

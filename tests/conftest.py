@@ -11,7 +11,7 @@ from custom_components.powerpay.data import PowerPayData, PowerPayDeviceData, Po
 
 MOCK_EMAIL = "test@example.com"
 MOCK_PASSWORD = "testpassword123"
-MOCK_UID = "test_firebase_uid_12345"
+MOCK_UID = "test_gateway_uid_12345"
 MOCK_DEVICE_ID = "04bb17e6-1264-4c11-bace-547f6412ae9b"
 MOCK_SESSION_ID = "44ffee54-c8e4-4c30-a7ed-fc0c94989cde"
 MOCK_SITE_ID = "de9553a0-411e-4d0e-86fb-b7737562809b"
@@ -103,21 +103,6 @@ def mock_api_client():
         client.async_server_action = AsyncMock(return_value=None)
         yield client
 
-
-MOCK_FIREBASE_SIGN_IN_RESPONSE = {
-    "idToken": "mock_id_token_12345",
-    "refreshToken": "mock_refresh_token_12345",
-    "localId": MOCK_UID,
-    "expiresIn": "3600",
-    "email": MOCK_EMAIL,
-}
-
-MOCK_FIREBASE_REFRESH_RESPONSE = {
-    "id_token": "mock_refreshed_id_token",
-    "refresh_token": "mock_refreshed_refresh_token",
-    "user_id": MOCK_UID,
-    "expires_in": "3600",
-}
 
 MOCK_RAW_SESSION = {
     "session_id": MOCK_SESSION_ID,

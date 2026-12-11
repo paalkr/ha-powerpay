@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import re
+from inspect import signature
+from types import SimpleNamespace
 
 import pytest
+from aiohttp import ClientResponse
 from aioresponses import aioresponses
 
 from custom_components.powerpay.api import (
@@ -13,25 +16,22 @@ from custom_components.powerpay.api import (
     PowerPayConnectionError,
 )
 from custom_components.powerpay.const import (
-    FIREBASE_API_KEY,
-    FIREBASE_AUTH_URL,
-    FIREBASE_TOKEN_URL,
     POWERPAY_API_BASE,
     POWERPAY_FASTIFY_BASE,
+    POWERPAY_GATEWAY,
 )
 
 from .conftest import (
     MOCK_EMAIL,
-    MOCK_FIREBASE_REFRESH_RESPONSE,
-    MOCK_FIREBASE_SIGN_IN_RESPONSE,
     MOCK_PASSWORD,
     MOCK_RAW_SESSION,
     MOCK_SESSION_ID,
     MOCK_UID,
 )
 
-FIREBASE_SIGN_IN_URL = f"{FIREBASE_AUTH_URL}/accounts:signInWithPassword?key={FIREBASE_API_KEY}"
-FIREBASE_REFRESH_URL = f"{FIREBASE_TOKEN_URL}?key={FIREBASE_API_KEY}"
+LOGIN_ACTION = "https://login.powerpay.no/realms/powerpay/login-actions/authenticate"
+LOGIN_CALLBACK = f"{POWERPAY_GATEWAY}/auth/callback"
+LOGIN_FORM = f'<form id="kc-form-login" action="{LOGIN_ACTION}"></form>'
 
 
 def _endpoint(path: str) -> re.Pattern:
@@ -41,6 +41,17 @@ def _endpoint(path: str) -> re.Pattern:
     URL won't match a request carrying ?expand=... — register a regex instead.
     """
     return re.compile(re.escape(path) + r"(\?.*)?$")
+
+
+def mock_gateway_login(responses):
+    """Mock form retrieval, redirect, and the authenticated session check."""
+    responses.get(_endpoint(f"{POWERPAY_GATEWAY}/auth/login"), body=LOGIN_FORM)
+    responses.post(LOGIN_ACTION, status=302, headers={"Location": LOGIN_CALLBACK})
+    responses.get(LOGIN_CALLBACK, body="ok")
+    responses.get(
+        f"{POWERPAY_GATEWAY}/auth/session",
+        payload={"authenticated": True, "user": {"pp_uid": MOCK_UID}},
+    )
 
 
 # REST endpoints matched by path, ignoring any query string.
@@ -53,24 +64,36 @@ USER_PRIVILEGES_URL = _endpoint(f"{POWERPAY_FASTIFY_BASE}/user-privileges/list")
 
 
 @pytest.fixture
-def api_client():
-    """Create an API client for testing."""
-    return PowerPayApiClient(email=MOCK_EMAIL, password=MOCK_PASSWORD)
+async def api_client():
+    """Create and clean up an API client for testing."""
+    client = PowerPayApiClient(email=MOCK_EMAIL, password=MOCK_PASSWORD)
+    yield client
+    await client.async_close()
 
 
 @pytest.fixture
-def authed_client():
-    """A client with a valid, non-expiring token so no re-auth is triggered."""
+async def authed_client():
+    """A client already authenticated by the Gateway."""
     client = PowerPayApiClient(email=MOCK_EMAIL, password=MOCK_PASSWORD)
-    client._firebase_id_token = "mock_token"
-    client._firebase_uid = MOCK_UID
-    client._firebase_token_expires = 9999999999
-    return client
+    client._uid = MOCK_UID
+    yield client
+    await client.async_close()
 
 
 # aiohttp creates a cleanup thread on session close that the HA test framework
 # flags as a lingering thread. This is harmless. Override the verify_cleanup
 # fixture for this module to allow it.
+@pytest.fixture(autouse=True)
+def _support_aiohttp_stream_writer(monkeypatch):
+    """Supply the mock-only argument required by newer aiohttp responses."""
+    if "stream_writer" in signature(ClientResponse).parameters:
+
+        def make_response(*args, **kwargs):
+            return ClientResponse(*args, stream_writer=SimpleNamespace(output_size=0), **kwargs)
+
+        monkeypatch.setattr("aioresponses.core.ClientResponse", make_response)
+
+
 @pytest.fixture(autouse=True)
 def _skip_thread_check(monkeypatch):
     """Disable the HA thread check for API tests (aiohttp cleanup threads)."""
@@ -88,60 +111,17 @@ def _skip_thread_check(monkeypatch):
     )
 
 
-class TestFirebaseAuth:
-    """Tests for Firebase authentication."""
-
-    @pytest.mark.asyncio
-    async def test_sign_in_success(self):
-        """Test Firebase sign-in with a mock session (no real aiohttp session)."""
-        from unittest.mock import AsyncMock, MagicMock
-
-        mock_resp = AsyncMock()
-        mock_resp.status = 200
-        mock_resp.json = AsyncMock(return_value=MOCK_FIREBASE_SIGN_IN_RESPONSE)
-        mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
-        mock_resp.__aexit__ = AsyncMock(return_value=False)
-
-        mock_session = MagicMock()
-        mock_session.post = MagicMock(return_value=mock_resp)
-        mock_session.closed = False
-
-        client = PowerPayApiClient(email=MOCK_EMAIL, password=MOCK_PASSWORD, session=mock_session)
-        await client._async_firebase_sign_in()
-
-        assert client._firebase_id_token == "mock_id_token_12345"
-        assert client._firebase_refresh_token == "mock_refresh_token_12345"
-        assert client._firebase_uid == MOCK_UID
+class TestGatewayAuth:
+    """Tests for PowerPay Gateway authentication."""
 
     @pytest.mark.asyncio
     async def test_sign_in_invalid_credentials(self, api_client: PowerPayApiClient):
-        with aioresponses() as m:
-            m.post(
-                re.compile(r".*/accounts:signInWithPassword.*"),
-                status=400,
-                payload={"error": {"message": "INVALID_LOGIN_CREDENTIALS"}},
-            )
-            with pytest.raises(PowerPayAuthError, match="INVALID_LOGIN_CREDENTIALS"):
-                await api_client._async_firebase_sign_in()
-
-    @pytest.mark.asyncio
-    async def test_token_refresh_success(self, api_client: PowerPayApiClient):
-        api_client._firebase_refresh_token = "old_refresh_token"
-
-        with aioresponses() as m:
-            m.post(
-                re.compile(r".*/token.*"),
-                payload=MOCK_FIREBASE_REFRESH_RESPONSE,
-            )
-            await api_client._async_firebase_refresh()
-
-            assert api_client._firebase_id_token == "mock_refreshed_id_token"
-            assert api_client._firebase_refresh_token == "mock_refreshed_refresh_token"
-
-    @pytest.mark.asyncio
-    async def test_token_refresh_no_refresh_token(self, api_client: PowerPayApiClient):
-        with pytest.raises(PowerPayAuthError, match="No refresh token"):
-            await api_client._async_firebase_refresh()
+        with aioresponses() as responses:
+            responses.get(_endpoint(f"{POWERPAY_GATEWAY}/auth/login"), body=LOGIN_FORM)
+            responses.post(LOGIN_ACTION, body=LOGIN_FORM)
+            with pytest.raises(PowerPayAuthError, match="PowerPay sign-in failed"):
+                await api_client.async_authenticate()
+        await api_client.async_close()
 
 
 class TestUnwrap:
@@ -181,7 +161,7 @@ class TestRestTransport:
             assert result == [{"id": 1}]
 
     @pytest.mark.asyncio
-    async def test_python_uses_token_header(self, authed_client: PowerPayApiClient):
+    async def test_python_does_not_send_token_headers(self, authed_client: PowerPayApiClient):
         captured = {}
 
         with aioresponses() as m:
@@ -192,11 +172,13 @@ class TestRestTransport:
             # aioresponses records the request; pull the headers it saw.
             (req_key, calls) = next(iter(m.requests.items()))
             captured = calls[0].kwargs["headers"]
-        assert captured["token"] == "mock_token"
+        assert "token" not in captured
         assert "Authorization" not in captured
 
     @pytest.mark.asyncio
-    async def test_fastify_uses_bearer_and_unwraps(self, authed_client: PowerPayApiClient):
+    async def test_fastify_sends_gateway_request_header_and_unwraps(
+        self, authed_client: PowerPayApiClient
+    ):
         with aioresponses() as m:
             m.post(
                 USER_PRIVILEGES_URL,
@@ -212,7 +194,8 @@ class TestRestTransport:
             assert result == [{"id": 1}]
             (_req_key, calls) = next(iter(m.requests.items()))
             headers = calls[0].kwargs["headers"]
-        assert headers["Authorization"] == "Bearer mock_token"
+        assert headers["X-PowerPay-Request"] == "browser"
+        assert "Authorization" not in headers
 
     @pytest.mark.asyncio
     async def test_non_200_raises(self, authed_client: PowerPayApiClient):
@@ -226,12 +209,9 @@ class TestRestTransport:
     @pytest.mark.asyncio
     async def test_401_triggers_reauth_and_retry(self, authed_client: PowerPayApiClient):
         with aioresponses() as m:
-            # First call rejected, re-auth via Firebase, retry succeeds.
+            # First call rejected, re-auth via Gateway, retry succeeds.
             m.get(SESSION_URL, status=401)
-            m.post(
-                re.compile(r".*/accounts:signInWithPassword.*"),
-                payload=MOCK_FIREBASE_SIGN_IN_RESPONSE,
-            )
+            mock_gateway_login(m)
             m.get(SESSION_URL, payload=[{"id": 1}])
             result = await authed_client.async_server_action(
                 api_name="python", endpoint="session", method="GET"
@@ -298,13 +278,9 @@ class TestFullAuth:
     @pytest.mark.asyncio
     async def test_authenticate_signs_in(self, api_client: PowerPayApiClient):
         with aioresponses() as m:
-            m.post(
-                re.compile(r".*/accounts:signInWithPassword.*"),
-                payload=MOCK_FIREBASE_SIGN_IN_RESPONSE,
-            )
+            mock_gateway_login(m)
             await api_client.async_authenticate()
-            assert api_client._firebase_uid == MOCK_UID
-            assert api_client._firebase_id_token == "mock_id_token_12345"
+            assert api_client.firebase_uid == MOCK_UID
             await api_client.async_close()
 
     def test_owns_session_default(self):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from homeassistant.components.sensor import (
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from .coordinator import PowerPayCoordinator
-    from .data import PowerPaySessionData
+    from .data import PowerPayCompletedSession, PowerPaySessionData
 
 
 async def async_setup_entry(
@@ -47,6 +48,11 @@ async def async_setup_entry(
                 PowerPayCalculatedEnergySensor(coordinator, device_id, outlet),
                 PowerPayDurationSensor(coordinator, device_id, outlet),
                 PowerPayPriceSensor(coordinator, device_id, outlet),
+                PowerPaySessionStartSensor(coordinator, device_id, outlet),
+                PowerPayEnergyLimitSensor(coordinator, device_id, outlet),
+                PowerPayCostLimitSensor(coordinator, device_id, outlet),
+                PowerPayLastSessionEnergySensor(coordinator, device_id, outlet),
+                PowerPayLastSessionCostSensor(coordinator, device_id, outlet),
             ]
         )
 
@@ -82,6 +88,107 @@ class PowerPaySessionSensor(PowerPayEntity, SensorEntity):
             if session.device_id == self._device_id and session.outlet_index == self._outlet_index:
                 return session
         return None
+
+
+class PowerPaySessionStartSensor(PowerPaySessionSensor):
+    """Start time for the active session."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_translation_key = "session_started"
+
+    def __init__(self, coordinator: PowerPayCoordinator, device_id: str, outlet_index: int) -> None:
+        super().__init__(coordinator, device_id, outlet_index, "session_started")
+
+    @property
+    def native_value(self) -> datetime | None:
+        session = self._get_session()
+        if (
+            session
+            and session.is_active
+            and type(session.start_ts) in (int, float)
+            and session.start_ts > 0
+        ):
+            return datetime.fromtimestamp(session.start_ts / 1000, tz=UTC)
+        return None
+
+
+class PowerPayEnergyLimitSensor(PowerPaySessionSensor):
+    """Configured energy limit for the active session."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_translation_key = "session_energy_limit"
+
+    def __init__(self, coordinator: PowerPayCoordinator, device_id: str, outlet_index: int) -> None:
+        super().__init__(coordinator, device_id, outlet_index, "session_energy_limit")
+
+    @property
+    def native_value(self) -> float | None:
+        session = self._get_session()
+        return session.energy_limit_kwh if session and session.is_active else None
+
+
+class PowerPayCostLimitSensor(PowerPaySessionSensor):
+    """Configured spending limit for the active session."""
+
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_translation_key = "session_cost_limit"
+
+    def __init__(self, coordinator: PowerPayCoordinator, device_id: str, outlet_index: int) -> None:
+        super().__init__(coordinator, device_id, outlet_index, "session_cost_limit")
+
+    @property
+    def native_value(self) -> float | None:
+        session = self._get_session()
+        return session.cost_limit_nok if session and session.is_active else None
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        session = self._get_session()
+        return session.currency if session else None
+
+
+class PowerPayLastSessionSensor(PowerPaySessionSensor):
+    """Base class for values that remain visible after a session ends."""
+
+    def _get_completed_session(self) -> PowerPayCompletedSession | None:
+        return self.coordinator.data.completed_sessions.get((self._device_id, self._outlet_index))
+
+
+class PowerPayLastSessionEnergySensor(PowerPayLastSessionSensor):
+    """Metered energy for the latest completed session."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_translation_key = "last_session_energy"
+
+    def __init__(self, coordinator: PowerPayCoordinator, device_id: str, outlet_index: int) -> None:
+        super().__init__(coordinator, device_id, outlet_index, "last_session_energy")
+
+    @property
+    def native_value(self) -> float | None:
+        session = self._get_completed_session()
+        return session.energy_kwh if session else None
+
+
+class PowerPayLastSessionCostSensor(PowerPayLastSessionSensor):
+    """Billed cost for the latest completed session."""
+
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_translation_key = "last_session_cost"
+
+    def __init__(self, coordinator: PowerPayCoordinator, device_id: str, outlet_index: int) -> None:
+        super().__init__(coordinator, device_id, outlet_index, "last_session_cost")
+
+    @property
+    def native_value(self) -> float | None:
+        session = self._get_completed_session()
+        return session.billed_cost if session else None
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        session = self._get_completed_session()
+        return session.currency if session else None
 
 
 class PowerPayPowerSensor(PowerPaySessionSensor):

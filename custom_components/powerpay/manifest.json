@@ -3,11 +3,11 @@
   "name": "PowerPay",
   "codeowners": ["@paalkr"],
   "config_flow": true,
-  "documentation": "https://github.com/paalkr/ha-powerpay",
+  "documentation": "https://github.com/Superzite/ha-powerpay",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/paalkr/ha-powerpay/issues",
+  "issue_tracker": "https://github.com/Superzite/ha-powerpay/issues",
   "requirements": [],
-  "version": "0.9.0",
+  "version": "0.10.0",
   "homeassistant": "2024.12.0",
   "integration_type": "hub"
 }
