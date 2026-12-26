@@ -26,9 +26,14 @@
       "session_cost": { "name": "Sessionsomkostning" },
       "session_duration": { "name": "Sessionsvarighed" },
       "price_per_kwh": { "name": "Pris pr. kWh" },
+      "session_started": { "name": "Sessionsstart" },
+      "session_cost_limit": { "name": "Udgiftsgrænse for sessionen" },
+      "last_session_energy": { "name": "Energi forrige session" },
+      "last_session_cost": { "name": "Pris forrige session" },
       "monthly_cost": { "name": "Månedlig omkostning" },
       "active_sessions": { "name": "Aktive sessioner" }
     },
+    "button": { "export_history": { "name": "Eksportér historik" } },
     "binary_sensor": { "outlet_active": { "name": "Stik aktivt" } },
     "switch": { "outlet_switch": { "name": "Stik" } }
   }

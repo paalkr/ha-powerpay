@@ -237,12 +237,10 @@ class PowerPayApiClient:
                 response_text = await resp.text()
 
                 if resp.status != 200:
-                    _LOGGER.error(
-                        "API call failed: status=%d, url=%s, body=%s",
-                        resp.status,
-                        url,
-                        response_text[:500],
-                    )
+                    # The response body can hold personal data: debug level only.
+                    path = f"{api_name} {api_namespace_path}/{endpoint.split('?', 1)[0]}"
+                    _LOGGER.error("API call failed: %s %s, status=%d", method, path, resp.status)
+                    _LOGGER.debug("API error response for %s: %s", path, response_text[:500])
                     raise PowerPayConnectionError(f"API call failed with status {resp.status}")
 
                 if not response_text:

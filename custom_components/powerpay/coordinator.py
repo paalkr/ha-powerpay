@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time as _time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -11,7 +12,12 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import PowerPayApiClient, PowerPayAuthError, PowerPayConnectionError
 from .const import DOMAIN, SCAN_INTERVAL_ACTIVE, SCAN_INTERVAL_IDLE
-from .data import PowerPayData, PowerPayDeviceData, PowerPaySessionData
+from .data import (
+    PowerPayCompletedSession,
+    PowerPayData,
+    PowerPayDeviceData,
+    PowerPaySessionData,
+)
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -33,6 +39,7 @@ class PowerPayCoordinator(DataUpdateCoordinator[PowerPayData]):
         self.client = client
         self._purchases_cache: list[dict] | None = None
         self._purchases_cache_ts: float = 0
+        self._history_ts: float = 0
 
     async def _async_update_data(self) -> PowerPayData:
         """Fetch data from PowerPay."""
@@ -82,6 +89,12 @@ class PowerPayCoordinator(DataUpdateCoordinator[PowerPayData]):
                 device = self._parse_device(device_details, raw)
                 devices[device.device_id] = device
 
+        # A session that was active last poll and is gone now has just ended:
+        # refresh the history right away instead of waiting for the cache.
+        active_ids = {s.session_id for s in sessions}
+        session_ended = any(sid not in active_ids for sid in prev_sessions)
+        completed_sessions = await self._fetch_completed_sessions(session_ended)
+
         # Fetch monthly billing from purchases
         monthly_billing, monthly_currency = await self._fetch_monthly_billing(sessions)
 
@@ -98,6 +111,82 @@ class PowerPayCoordinator(DataUpdateCoordinator[PowerPayData]):
             monthly_billing=monthly_billing,
             monthly_currency=monthly_currency,
             unbilled_consumption=sum(s.cost_nok for s in sessions),
+            completed_sessions=completed_sessions,
+        )
+
+    async def _fetch_completed_sessions(
+        self, session_ended: bool
+    ) -> dict[tuple[str, int], PowerPayCompletedSession]:
+        """Latest completed session per outlet, from the session history.
+
+        The history is read at most every 5 minutes, or right after a session
+        ended. On failure the previous values are kept.
+        """
+        previous = self.data.completed_sessions if self.data else {}
+        if not session_ended and _time.time() - self._history_ts < 300:
+            return previous
+
+        try:
+            rows = await self.client.async_get_session_history(limit=100)
+        except (PowerPayAuthError, PowerPayConnectionError) as err:
+            _LOGGER.debug("Failed to fetch session history: %s", err)
+            return previous
+        self._history_ts = _time.time()
+
+        latest = dict(previous)
+        for row in rows:
+            completed = self._parse_completed_session(row)
+            if completed is None:
+                continue
+            key = (row["device_id"], int(row["outlet_index"]))
+            if key not in latest or completed.ended_ts > latest[key].ended_ts:
+                latest[key] = completed
+        return latest
+
+    @staticmethod
+    def _parse_completed_session(row: dict) -> PowerPayCompletedSession | None:
+        """Parse a session history row; None if it isn't a usable completed session."""
+        if not row.get("archived"):
+            return None
+        session_id = row.get("session_id")
+        device_id = row.get("device_id")
+        start_ts = row.get("start_ts")
+        try:
+            int(row.get("outlet_index"))  # used as the outlet key by the caller
+        except (TypeError, ValueError):
+            return None
+        if not session_id or not device_id or not isinstance(start_ts, (int, float)):
+            return None
+
+        duration = row.get("duration")
+        ended_ts = int(start_ts + (duration if isinstance(duration, (int, float)) else 0))
+
+        start_wh, end_wh = row.get("start_energy"), row.get("end_energy")
+        energy = None
+        if (
+            isinstance(start_wh, (int, float))
+            and isinstance(end_wh, (int, float))
+            and 0 <= start_wh <= end_wh
+        ):
+            energy = (end_wh - start_wh) / 1000
+
+        # What was charged; before capture, what PowerPay considers billable.
+        billed = row.get("captured_amount_value")
+        if not isinstance(billed, (int, float)) or billed <= 0:
+            amount = (row.get("price_basis") or {}).get("amount") or {}
+            value = amount.get("value") if isinstance(amount, dict) else None
+            if isinstance(value, (int, float)) and value >= 0:
+                billed = value
+            elif not isinstance(billed, (int, float)):
+                billed = None
+
+        currency = (row.get("price_set") or {}).get("currency") or "NOK"
+        return PowerPayCompletedSession(
+            session_id=session_id,
+            ended_ts=ended_ts,
+            energy_kwh=energy,
+            billed_cost=billed / 100 if billed is not None else None,
+            currency=currency,
         )
 
     async def _fetch_monthly_billing(
@@ -110,7 +199,6 @@ class PowerPayCoordinator(DataUpdateCoordinator[PowerPayData]):
         are NOT added separately — they appear in the purchases data as
         pending/in-progress entries and would cause double-counting.
         """
-        import time as _time
 
         now = datetime.now(tz=UTC)
         month_start_ms = int(datetime(now.year, now.month, 1, tzinfo=UTC).timestamp() * 1000)

@@ -26,9 +26,14 @@
       "session_cost": { "name": "Sessionskostnad" },
       "session_duration": { "name": "Sessionslängd" },
       "price_per_kwh": { "name": "Pris per kWh" },
+      "session_started": { "name": "Sessionsstart" },
+      "session_cost_limit": { "name": "Kostnadsgräns för sessionen" },
+      "last_session_energy": { "name": "Energi förra sessionen" },
+      "last_session_cost": { "name": "Kostnad förra sessionen" },
       "monthly_cost": { "name": "Månadskostnad" },
       "active_sessions": { "name": "Aktiva sessioner" }
     },
+    "button": { "export_history": { "name": "Exportera historik" } },
     "binary_sensor": { "outlet_active": { "name": "Uttag aktivt" } },
     "switch": { "outlet_switch": { "name": "Uttag" } }
   }

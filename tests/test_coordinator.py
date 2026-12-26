@@ -111,3 +111,71 @@ async def test_price_extraction(hass: HomeAssistant, mock_client):
     data = await coordinator._async_update_data()
 
     assert data.sessions[0].price_per_kwh == 1.86
+
+
+def _history_row(session_id, outlet, start_ts, duration, start_wh, end_wh, captured, archived=True):
+    return {
+        "session_id": session_id,
+        "device_id": "dev-1",
+        "outlet_index": outlet,
+        "start_ts": start_ts,
+        "duration": duration,
+        "start_energy": start_wh,
+        "end_energy": end_wh,
+        "captured_amount_value": captured,
+        "archived": archived,
+        "price_basis": {"amount": {"value": 999, "currency": "NOK"}},
+        "price_set": {"currency": "NOK"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_completed_sessions_latest_per_outlet(hass: HomeAssistant, mock_client):
+    """Keep the latest archived session per outlet; skip active ones."""
+    mock_client.async_get_session_history = AsyncMock(
+        return_value=[
+            _history_row("old", 3, 1000, 100, 0, 1000, 500),
+            _history_row("new", 3, 5000, 100, 1000, 3500, 750),
+            _history_row("running", 3, 9000, 100, 3500, 4000, 0, archived=False),
+            _history_row("other", "2", 2000, 100, 0, 2000, 0),
+        ]
+    )
+    coordinator = PowerPayCoordinator(hass, mock_client)
+    data = await coordinator._async_update_data()
+
+    latest = data.completed_sessions[("dev-1", 3)]
+    assert latest.session_id == "new"
+    assert latest.energy_kwh == 2.5
+    assert latest.billed_cost == 7.5
+    # Not captured yet: falls back to price_basis amount
+    other = data.completed_sessions[("dev-1", 2)]
+    assert other.billed_cost == 9.99
+
+
+@pytest.mark.asyncio
+async def test_completed_sessions_cached_and_refreshed_on_end(hass: HomeAssistant, mock_client):
+    """History is cached for 5 minutes but re-read right after a session ends."""
+    mock_client.async_get_session_history = AsyncMock(return_value=[])
+    mock_client.async_get_active_sessions = AsyncMock(return_value=[MOCK_RAW_SESSION])
+    coordinator = PowerPayCoordinator(hass, mock_client)
+    coordinator.data = await coordinator._async_update_data()
+    coordinator.data = await coordinator._async_update_data()
+    assert mock_client.async_get_session_history.await_count == 1
+
+    # The session is gone: it ended, so the history is read again.
+    mock_client.async_get_active_sessions = AsyncMock(return_value=[])
+    await coordinator._async_update_data()
+    assert mock_client.async_get_session_history.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_completed_sessions_keep_previous_on_error(hass: HomeAssistant, mock_client):
+    mock_client.async_get_session_history = AsyncMock(
+        return_value=[_history_row("a", 3, 1000, 100, 0, 1000, 500)]
+    )
+    coordinator = PowerPayCoordinator(hass, mock_client)
+    coordinator.data = await coordinator._async_update_data()
+    coordinator._history_ts = 0  # cache expired
+    mock_client.async_get_session_history = AsyncMock(side_effect=PowerPayConnectionError("x"))
+    data = await coordinator._async_update_data()
+    assert data.completed_sessions[("dev-1", 3)].session_id == "a"

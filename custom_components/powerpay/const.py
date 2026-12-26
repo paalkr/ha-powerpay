@@ -25,7 +25,7 @@ SCAN_INTERVAL_ACTIVE = 60
 SCAN_INTERVAL_IDLE = 300
 
 # Platforms
-PLATFORMS = ["sensor", "binary_sensor", "switch"]
+PLATFORMS = ["sensor", "binary_sensor", "switch", "button"]
 
 # Default timeout for API calls (seconds)
 API_TIMEOUT = 30

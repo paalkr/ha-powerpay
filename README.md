@@ -12,6 +12,8 @@ Custom [Home Assistant](https://www.home-assistant.io/) integration for [PowerPa
 - Calculated and billed cost tracking with full transparency
 - Monthly billing from PowerPay invoices
 - Start and stop power sessions from Home Assistant
+- Last completed session per outlet, kept after the outlet is turned off
+- Export of the full session and payment history to CSV
 - Configurable polling interval
 - 8 language translations
 
@@ -56,6 +58,10 @@ The integration polls PowerPay every **60 seconds** when a session is active, an
 | **Session billed cost** | NOK* | API: `price_basis.amount.value` (øre→NOK) | What PowerPay currently considers the billable amount. Increases in steps of `price_per_kwh` each time a full kWh is consumed. Matches "Totalt skyldig beløp" in the app. |
 | **Price per kWh** | NOK/kWh* | API: `price_set.model_string` | The electricity price for this outlet's subscription plan. |
 | **Session duration** | hours | API: `duration` (ms→hours) | How long the current session has been running. |
+| **Session start** | timestamp | API: `start_ts` | When the current session started. |
+| **Session cost limit** | NOK* | API: `cost_limit` (øre→NOK) | The spending limit set when the session was started in the app. Empty when there is no limit (sessions started from Home Assistant have none). |
+| **Last session energy** | kWh | API: session history | Metered energy of the latest completed session on this outlet. Keeps its value when the outlet is off. |
+| **Last session cost** | NOK* | API: session history | What the latest completed session was charged (captured amount, or the billable amount until it is captured). |
 | **Outlet active** | on/off | API: session exists | Binary sensor indicating whether the outlet has an active session. |
 | **Outlet** | on/off | Switch | Turn the outlet on (start a new session) or off (end the active session). |
 
@@ -68,6 +74,20 @@ The integration polls PowerPay every **60 seconds** when a session is active, an
 | **Monthly billing** | NOK* | API: `purchases` endpoint | Total amount billed by PowerPay in the current calendar month. Sums all Stripe invoices by their billing date, plus the billed cost of any active session. See billing section below. |
 | **Unbilled consumption** | NOK* | Calculated: sum of session costs | Running total of energy costs from active sessions that haven't been invoiced yet. Shows what the next bill will include at minimum. Drops to 0 after billing. |
 | **Active sessions** | count | API: session count | Number of currently active sessions across all configured outlets. |
+| **Export history** | button | API: session history + purchases | Writes all sessions and payments to a ZIP in `/config/powerpay_exports/`. See below. |
+
+## Export session and payment history
+
+Press **Export history** on the **PowerPay Account** device. A notification shows the path of the new ZIP file in `/config/powerpay_exports/`; fetch it with the File editor, Samba or SSH add-on. The export only reads from PowerPay.
+
+The ZIP contains:
+
+- `sessions.csv`: one row per session: site, outlet, start, end, energy (kWh), total, captured and due amount, price model
+- `session_lines.csv`: the receipt lines of each session: kWh and price per tariff period
+- `payments.csv`: one row per payment: invoice number, linked session, period, amount, paid, status, and a link to the receipt when PowerPay has one
+- `export.json`: counts, and whether the whole session history was read
+
+Amounts are in kroner (see the currency column), times in Home Assistant's time zone.
 
 ## How PowerPay billing works
 
@@ -120,7 +140,7 @@ When the session expires, the integration signs in again automatically. Accounts
 ## Known limitations
 
 - **Session start may not work for all outlets** — Starting a session requires a valid subscription and payment method. Some outlets may reject sessions due to hardware or configuration issues.
-- **No historical data import** — Only the current session and monthly billing are tracked. Past session details are not imported.
+- **No historical data import** — Past sessions are not imported into Home Assistant's history; use the export button to get them as CSV.
 - **Unofficial API** — This relies on PowerPay's private API, which can change without notice. A major backend change may require an integration update.
 - **Billing rounds to whole kWh** — The session billed cost lags behind actual consumption until the next full kWh is reached.
 

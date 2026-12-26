@@ -26,9 +26,14 @@
       "session_cost": { "name": "Costo sessione" },
       "session_duration": { "name": "Durata sessione" },
       "price_per_kwh": { "name": "Prezzo per kWh" },
+      "session_started": { "name": "Inizio sessione" },
+      "session_cost_limit": { "name": "Limite di costo della sessione" },
+      "last_session_energy": { "name": "Energia ultima sessione" },
+      "last_session_cost": { "name": "Costo ultima sessione" },
       "monthly_cost": { "name": "Costo mensile" },
       "active_sessions": { "name": "Sessioni attive" }
     },
+    "button": { "export_history": { "name": "Esporta cronologia" } },
     "binary_sensor": { "outlet_active": { "name": "Presa attiva" } },
     "switch": { "outlet_switch": { "name": "Presa" } }
   }

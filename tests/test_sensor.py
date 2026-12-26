@@ -147,3 +147,56 @@ class TestActiveSessionsSensor:
     def test_value_empty(self, coordinator_empty):
         sensor = PowerPayActiveSessionsSensor(coordinator_empty, "test_entry")
         assert sensor.native_value == 0
+
+
+class TestNewSessionSensors:
+    """Session start, cost limit and last completed session."""
+
+    def test_session_start(self, coordinator_with_session):
+        from datetime import UTC, datetime
+
+        from custom_components.powerpay.sensor import PowerPaySessionStartSensor
+
+        sensor = PowerPaySessionStartSensor(coordinator_with_session, MOCK_DEVICE_ID, 3)
+        assert sensor.native_value == datetime.fromtimestamp(1757618021.694, tz=UTC)
+
+    def test_session_start_no_session(self, coordinator_empty):
+        from custom_components.powerpay.sensor import PowerPaySessionStartSensor
+
+        assert PowerPaySessionStartSensor(coordinator_empty, MOCK_DEVICE_ID, 3).native_value is None
+
+    def test_cost_limit(self, coordinator_with_session):
+        from custom_components.powerpay.sensor import PowerPayCostLimitSensor
+
+        sensor = PowerPayCostLimitSensor(coordinator_with_session, MOCK_DEVICE_ID, 3)
+        assert sensor.native_value == 500.0
+        assert sensor.native_unit_of_measurement == "NOK"
+
+    def test_cost_limit_ha_default_means_none(self, coordinator_with_session):
+        """Sessions started from HA use 1e9 øre as 'no limit'."""
+        from custom_components.powerpay.sensor import PowerPayCostLimitSensor
+
+        coordinator_with_session.data.sessions[0].cost_limit_nok = 1000000000 / 100
+        sensor = PowerPayCostLimitSensor(coordinator_with_session, MOCK_DEVICE_ID, 3)
+        assert sensor.native_value is None
+
+    def test_last_session_values(self, coordinator_empty):
+        from custom_components.powerpay.data import PowerPayCompletedSession
+        from custom_components.powerpay.sensor import (
+            PowerPayLastSessionCostSensor,
+            PowerPayLastSessionEnergySensor,
+        )
+
+        coordinator_empty.data.completed_sessions[(MOCK_DEVICE_ID, 3)] = PowerPayCompletedSession(
+            session_id="s1", ended_ts=1, energy_kwh=12.5, billed_cost=23.25, currency="SEK"
+        )
+        energy = PowerPayLastSessionEnergySensor(coordinator_empty, MOCK_DEVICE_ID, 3)
+        cost = PowerPayLastSessionCostSensor(coordinator_empty, MOCK_DEVICE_ID, 3)
+        assert energy.native_value == 12.5
+        assert cost.native_value == 23.25
+        assert cost.native_unit_of_measurement == "SEK"
+        # Another outlet has no completed session
+        assert (
+            PowerPayLastSessionEnergySensor(coordinator_empty, MOCK_DEVICE_ID, 1).native_value
+            is None
+        )

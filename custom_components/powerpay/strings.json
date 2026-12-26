@@ -87,10 +87,15 @@
       "calculated_energy": { "name": "Calculated energy" },
       "session_duration": { "name": "Session duration" },
       "price_per_kwh": { "name": "Price per kWh" },
+      "session_started": { "name": "Session start" },
+      "session_cost_limit": { "name": "Session cost limit" },
+      "last_session_energy": { "name": "Last session energy" },
+      "last_session_cost": { "name": "Last session cost" },
       "monthly_billing": { "name": "Monthly billing" },
       "unbilled_consumption": { "name": "Unbilled consumption" },
       "active_sessions": { "name": "Active sessions" }
     },
+    "button": { "export_history": { "name": "Export history" } },
     "binary_sensor": {
       "outlet_active": { "name": "Outlet active" }
     },
