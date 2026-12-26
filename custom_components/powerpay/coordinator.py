@@ -94,7 +94,7 @@ class PowerPayCoordinator(DataUpdateCoordinator[PowerPayData]):
         return PowerPayData(
             sessions=sessions,
             devices=devices,
-            firebase_uid=self.client.firebase_uid or "",
+            user_id=self.client.user_id or "",
             monthly_billing=monthly_billing,
             monthly_currency=monthly_currency,
             unbilled_consumption=sum(s.cost_nok for s in sessions),

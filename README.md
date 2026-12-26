@@ -100,10 +100,10 @@ The calculated cost is always ≥ the billed cost. The difference shrinks as you
 
 PowerPay has no documented public API. This integration uses the same private REST API the web app talks to:
 
-1. **Firebase Authentication** — Signs in with your email/password to get an ID token
-2. **Data fetching** — Calls the PowerPay REST API (`api.powerpay.no`) directly with the Firebase token to fetch session, device, and billing data
+1. **Sign-in** — Signs in with your email/password on PowerPay's Keycloak login (`login.powerpay.no`), through PowerPay's identity gateway (`identity.powerpay.no`), the same way the web app does. The gateway keeps the login in a session cookie.
+2. **Data fetching** — Calls the PowerPay REST API through the identity gateway with that session cookie to fetch session, device, and billing data
 
-The Firebase token is refreshed automatically before it expires.
+When the session expires, the integration signs in again automatically. Accounts that only sign in with Google, Apple or a passkey (no password) are not supported.
 
 ### API data units
 

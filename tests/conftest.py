@@ -11,7 +11,7 @@ from custom_components.powerpay.data import PowerPayData, PowerPayDeviceData, Po
 
 MOCK_EMAIL = "test@example.com"
 MOCK_PASSWORD = "testpassword123"
-MOCK_UID = "test_firebase_uid_12345"
+MOCK_UID = "test_pp_uid_12345"
 MOCK_DEVICE_ID = "04bb17e6-1264-4c11-bace-547f6412ae9b"
 MOCK_SESSION_ID = "44ffee54-c8e4-4c30-a7ed-fc0c94989cde"
 MOCK_SITE_ID = "de9553a0-411e-4d0e-86fb-b7737562809b"
@@ -82,7 +82,7 @@ def mock_powerpay_data(
     return PowerPayData(
         sessions=[mock_session_data],
         devices={mock_device_data.device_id: mock_device_data},
-        firebase_uid=MOCK_UID,
+        user_id=MOCK_UID,
     )
 
 
@@ -93,7 +93,7 @@ def mock_api_client():
         client = mock_cls.return_value
         client.async_authenticate = AsyncMock()
         client.async_close = AsyncMock()
-        client.firebase_uid = MOCK_UID
+        client.user_id = MOCK_UID
         client.async_get_active_sessions = AsyncMock(return_value=[])
         client.async_get_session_detail = AsyncMock(return_value=None)
         client.async_get_session_consumption = AsyncMock(return_value=[])
@@ -104,19 +104,26 @@ def mock_api_client():
         yield client
 
 
-MOCK_FIREBASE_SIGN_IN_RESPONSE = {
-    "idToken": "mock_id_token_12345",
-    "refreshToken": "mock_refresh_token_12345",
-    "localId": MOCK_UID,
-    "expiresIn": "3600",
-    "email": MOCK_EMAIL,
-}
+MOCK_LOGIN_ACTION = (
+    "https://login.powerpay.no/realms/powerpay/login-actions/authenticate"
+    "?session_code=abc&amp;execution=def&amp;client_id=gateway&amp;tab_id=xyz"
+)
 
-MOCK_FIREBASE_REFRESH_RESPONSE = {
-    "id_token": "mock_refreshed_id_token",
-    "refresh_token": "mock_refreshed_refresh_token",
-    "user_id": MOCK_UID,
-    "expires_in": "3600",
+MOCK_LOGIN_PAGE = f"""<html><body>
+<form id="kc-form-login" class="pf-v5-c-form" onsubmit="login.disabled = true; return true;"
+      action="{MOCK_LOGIN_ACTION}" method="post" novalidate="novalidate">
+<input id="username" name="username" value="" type="text"/>
+<input id="password" name="password" value="" type="password"/>
+</form></body></html>"""
+
+MOCK_LOGIN_PAGE_ERROR = MOCK_LOGIN_PAGE.replace(
+    "</form>",
+    '<span id="input-error" class="pf-m-error">Ugyldig brukernavn eller passord.</span></form>',
+)
+
+MOCK_GATEWAY_SESSION = {
+    "authenticated": True,
+    "user": {"pp_uid": MOCK_UID, "email": MOCK_EMAIL, "email_verified": True},
 }
 
 MOCK_RAW_SESSION = {

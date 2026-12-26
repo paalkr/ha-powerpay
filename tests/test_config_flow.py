@@ -21,7 +21,7 @@ from .conftest import MOCK_DEVICE_ID, MOCK_EMAIL, MOCK_PASSWORD, MOCK_SITE_ID, M
 def _mock_client():
     """Create a mock API client for config flow tests."""
     client = AsyncMock()
-    client.firebase_uid = MOCK_UID
+    client.user_id = MOCK_UID
     client.async_authenticate = AsyncMock()
     client.async_close = AsyncMock()
     client.async_get_sites = AsyncMock(
@@ -91,7 +91,7 @@ async def test_user_flow_invalid_auth(hass):
     flow.context = {"source": "user"}
 
     mock_client = AsyncMock()
-    mock_client.firebase_uid = None
+    mock_client.user_id = None
     mock_client.async_authenticate = AsyncMock(side_effect=PowerPayAuthError("Invalid"))
 
     with patch.object(flow, "_get_client", side_effect=PowerPayAuthError("Invalid")):

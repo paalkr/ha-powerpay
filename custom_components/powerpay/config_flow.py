@@ -113,7 +113,7 @@ class PowerPayConfigFlow(ConfigFlow, domain=DOMAIN):
             self._password = user_input[CONF_PASSWORD]
             try:
                 client = await self._get_client()
-                self._uid = client.firebase_uid or ""
+                self._uid = client.user_id or ""
                 if not self._uid:
                     raise PowerPayAuthError("No user ID returned")
             except PowerPayAuthError:
@@ -243,7 +243,7 @@ class PowerPayConfigFlow(ConfigFlow, domain=DOMAIN):
             self._password = user_input[CONF_PASSWORD]
             try:
                 client = await self._get_client()
-                self._uid = client.firebase_uid or ""
+                self._uid = client.user_id or ""
                 if not self._uid:
                     raise PowerPayAuthError("No user ID returned")
             except PowerPayAuthError:

@@ -56,7 +56,7 @@ class PowerPayData:
 
     sessions: list[PowerPaySessionData] = field(default_factory=list)
     devices: dict[str, PowerPayDeviceData] = field(default_factory=dict)
-    firebase_uid: str = ""
+    user_id: str = ""
     monthly_billing: float = 0.0
     monthly_currency: str = "NOK"
     unbilled_consumption: float = 0.0

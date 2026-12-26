@@ -1,12 +1,15 @@
 """PowerPay API client.
 
-Handles Firebase authentication and data fetching through PowerPay's REST API.
+Handles Keycloak sign-in through PowerPay's identity gateway and data fetching
+through the REST APIs the gateway proxies.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import logging
+import re
 import time
 from typing import Any
 
@@ -14,15 +17,23 @@ import aiohttp
 
 from .const import (
     API_TIMEOUT,
-    FIREBASE_API_KEY,
-    FIREBASE_AUTH_URL,
-    FIREBASE_TOKEN_URL,
     POWERPAY_API_BASE,
+    POWERPAY_APP_ORIGIN,
     POWERPAY_FASTIFY_BASE,
-    TOKEN_REFRESH_BUFFER,
+    POWERPAY_GATEWAY,
+    POWERPAY_LOGIN_HOST,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# The Keycloak login form and its error message on the login page.
+_LOGIN_FORM_ACTION = re.compile(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', re.S)
+_LOGIN_FORM_ACTION_ALT = re.compile(r'<form[^>]*action="([^"]+)"[^>]*id="kc-form-login"', re.S)
+_LOGIN_ERROR = re.compile(r'id="input-error[^"]*"[^>]*>\s*([^<]+?)\s*<', re.S)
+
+# The gateway wants this header and the app's Origin on state-changing
+# requests (CSRF guard); without them it answers 403 invalid_request.
+_MUTATING_METHODS = {"DELETE", "PATCH", "POST", "PUT"}
 
 
 class PowerPayAuthError(Exception):
@@ -36,11 +47,16 @@ class PowerPayConnectionError(Exception):
 class PowerPayApiClient:
     """Client for the PowerPay API.
 
-    PowerPay has no documented public API, but the web app talks to a REST API
-    at api.powerpay.no, authenticated with the Firebase ID token. This client:
-    1. Signs in with Firebase (email/password) and refreshes the token
-    2. Calls the python API (api/v1, `token` header) and the fastify report API
-       (report/api, Bearer auth) directly
+    PowerPay has no documented public API. The web app signs in with Keycloak
+    through the identity gateway at identity.powerpay.no and then calls the
+    REST APIs through the same gateway, authenticated by the gateway's session
+    cookie. This client does the same:
+    1. Opens the gateway's login, posts email/password to the Keycloak login
+       form and follows the redirects back, which leaves the session cookie in
+       the cookie jar
+    2. Reads the user ID from the gateway's /auth/session
+    3. Calls the python API ({gateway}/api/v1) and the fastify report API
+       ({gateway}/report) with that cookie
     """
 
     def __init__(
@@ -54,15 +70,12 @@ class PowerPayApiClient:
         self._password = password
         self._session = session
         self._owns_session = session is None
-        self._firebase_id_token: str | None = None
-        self._firebase_refresh_token: str | None = None
-        self._firebase_uid: str | None = None
-        self._firebase_token_expires: float = 0
+        self._user_id: str | None = None
 
     @property
-    def firebase_uid(self) -> str | None:
-        """Return the Firebase user ID."""
-        return self._firebase_uid
+    def user_id(self) -> str | None:
+        """Return the PowerPay user ID (pp_uid from the gateway session)."""
+        return self._user_id
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         """Get or create an aiohttp session."""
@@ -75,77 +88,89 @@ class PowerPayApiClient:
         return self._session
 
     async def async_authenticate(self) -> None:
-        """Authenticate with Firebase (email/password sign-in).
+        """Sign in through the identity gateway and Keycloak.
 
-        The REST API authenticates per-request with the Firebase ID token, so
-        sign-in is all that's needed up front.
+        Raises PowerPayAuthError when Keycloak does not accept the credentials
+        or asks for something this client can't do (a required action, MFA).
         """
-        await self._async_firebase_sign_in()
-
-    async def _async_firebase_sign_in(self) -> None:
-        """Sign in with Firebase using email/password."""
         session = await self._ensure_session()
-        url = f"{FIREBASE_AUTH_URL}/accounts:signInWithPassword"
-        params = {"key": FIREBASE_API_KEY}
-        payload = {
-            "email": self._email,
-            "password": self._password,
-            "returnSecureToken": True,
-        }
-
+        self._user_id = None
         try:
-            async with session.post(url, params=params, json=payload) as resp:
-                data = await resp.json()
+            # Gateway -> 302 to Keycloak's login page (sets the gateway's
+            # transaction cookie and Keycloak's auth-session cookies). If the
+            # Keycloak login is still valid, Keycloak skips the form and the
+            # redirects end back at the app with a new gateway session.
+            async with session.get(
+                f"{POWERPAY_GATEWAY}/auth/login", params={"return_to": "/home"}
+            ) as resp:
+                page = await resp.text()
                 if resp.status != 200:
-                    error_message = data.get("error", {}).get("message", "Unknown error")
-                    _LOGGER.error("Firebase sign-in failed: %s", error_message)
-                    raise PowerPayAuthError(f"Firebase sign-in failed: {error_message}")
+                    raise PowerPayConnectionError(f"Login page not reached: status={resp.status}")
+                if resp.url.host != POWERPAY_LOGIN_HOST:
+                    _LOGGER.debug(
+                        "Keycloak login still valid, no form (landed on %s)", resp.url.host
+                    )
+                    await self._async_load_gateway_session()
+                    return
 
-                self._firebase_id_token = data["idToken"]
-                self._firebase_refresh_token = data["refreshToken"]
-                self._firebase_uid = data["localId"]
-                self._firebase_token_expires = time.time() + int(data.get("expiresIn", 3600))
-                _LOGGER.debug("Firebase sign-in successful for uid=%s", self._firebase_uid)
+            action = self._login_form_action(page)
+            if action is None:
+                raise PowerPayConnectionError("Keycloak login form not found on the login page")
+
+            # Keycloak -> 302 to the gateway callback -> gateway sets its session
+            # cookie and redirects to the app. A wrong password lands back on
+            # the Keycloak login page with an error.
+            async with session.post(
+                action,
+                data={"username": self._email, "password": self._password, "credentialId": ""},
+            ) as resp:
+                page = await resp.text()
+                if resp.url.host == POWERPAY_LOGIN_HOST:
+                    match = _LOGIN_ERROR.search(page)
+                    reason = html.unescape(match.group(1)) if match else "login not completed"
+                    _LOGGER.error("PowerPay sign-in failed: %s", reason)
+                    raise PowerPayAuthError(f"Sign-in failed: {reason}")
         except aiohttp.ClientError as err:
-            raise PowerPayConnectionError(f"Cannot connect to Firebase: {err}") from err
+            raise PowerPayConnectionError(f"Cannot reach PowerPay sign-in: {err}") from err
 
-    async def _async_firebase_refresh(self) -> None:
-        """Refresh the Firebase ID token using the refresh token."""
-        if not self._firebase_refresh_token:
-            raise PowerPayAuthError("No refresh token available")
+        await self._async_load_gateway_session()
+        _LOGGER.debug("PowerPay sign-in successful for user_id=%s", self._user_id)
 
+    @staticmethod
+    def _login_form_action(page: str) -> str | None:
+        """Return the Keycloak login form's action URL, or None."""
+        match = _LOGIN_FORM_ACTION.search(page) or _LOGIN_FORM_ACTION_ALT.search(page)
+        return html.unescape(match.group(1)) if match else None
+
+    async def _async_load_gateway_session(self) -> None:
+        """Read the signed-in user from the gateway session."""
         session = await self._ensure_session()
-        url = FIREBASE_TOKEN_URL
-        params = {"key": FIREBASE_API_KEY}
-        payload = {
-            "grant_type": "refresh_token",
-            "refresh_token": self._firebase_refresh_token,
-        }
-
         try:
-            async with session.post(url, params=params, data=payload) as resp:
-                data = await resp.json()
+            async with session.get(
+                f"{POWERPAY_GATEWAY}/auth/session", headers={"Accept": "application/json"}
+            ) as resp:
                 if resp.status != 200:
-                    _LOGGER.error("Firebase token refresh failed: %s", data)
-                    raise PowerPayAuthError("Firebase token refresh failed")
-
-                self._firebase_id_token = data["id_token"]
-                self._firebase_refresh_token = data["refresh_token"]
-                self._firebase_uid = data["user_id"]
-                self._firebase_token_expires = time.time() + int(data.get("expires_in", 3600))
-                _LOGGER.debug("Firebase token refreshed successfully")
+                    raise PowerPayAuthError(f"Gateway session check failed: status={resp.status}")
+                data = await resp.json(content_type=None)
         except aiohttp.ClientError as err:
-            raise PowerPayConnectionError(f"Cannot refresh Firebase token: {err}") from err
+            raise PowerPayConnectionError(f"Cannot reach PowerPay gateway: {err}") from err
+
+        if not isinstance(data, dict) or not data.get("authenticated"):
+            raise PowerPayAuthError("Gateway reports no signed-in session after login")
+        user = data.get("user") or {}
+        user_id = user.get("pp_uid") if isinstance(user, dict) else None
+        if not user_id:
+            raise PowerPayAuthError("Gateway session has no user ID")
+        self._user_id = user_id
 
     async def _async_ensure_authenticated(self) -> None:
-        """Ensure we have a valid Firebase token, refreshing if near expiry."""
-        if not self._firebase_id_token:
-            await self.async_authenticate()
-            return
+        """Sign in if there is no gateway session yet.
 
-        if time.time() > self._firebase_token_expires - TOKEN_REFRESH_BUFFER:
-            _LOGGER.debug("Firebase token approaching expiry, refreshing")
-            await self._async_firebase_refresh()
+        The session cookie's lifetime is set by the gateway; an expired one
+        shows up as a 401 and is handled by re-authenticating once.
+        """
+        if not self._user_id:
+            await self.async_authenticate()
 
     async def async_server_action(
         self,
@@ -158,12 +183,12 @@ class PowerPayApiClient:
         other_options: dict | None = None,
         _retry: bool = True,
     ) -> Any:
-        """Call a PowerPay REST API endpoint.
+        """Call a PowerPay REST API endpoint through the identity gateway.
 
-        PowerPay's web app talks to two backends, authenticated with the
-        Firebase ID token:
-        - the "python" API at api/v1 (token in a `token` header)
-        - the "fastify" report API at report/api (Bearer auth)
+        PowerPay's web app talks to two backends, both proxied by the gateway
+        and authenticated by its session cookie:
+        - the "python" API at {gateway}/api/v1
+        - the "fastify" report API at {gateway}/report
 
         The request URL is ``{base}{api_namespace_path}/{endpoint}`` plus query
         params. ``other_options`` is accepted for call-site compatibility but no
@@ -172,20 +197,14 @@ class PowerPayApiClient:
         await self._async_ensure_authenticated()
         session = await self._ensure_session()
 
-        if api_name == "fastify":
-            base = POWERPAY_FASTIFY_BASE
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._firebase_id_token}",
-            }
-        else:
-            base = POWERPAY_API_BASE
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "token": self._firebase_id_token or "",
-            }
+        base = POWERPAY_FASTIFY_BASE if api_name == "fastify" else POWERPAY_API_BASE
+        headers = {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        if method.upper() in _MUTATING_METHODS:
+            headers["X-PowerPay-Request"] = "browser"
+            headers["Origin"] = POWERPAY_APP_ORIGIN
 
         url = f"{base}{api_namespace_path}"
         if endpoint:
@@ -368,7 +387,7 @@ class PowerPayApiClient:
                         "userPrivilege.userId": {
                             "filterType": "text",
                             "type": "equals",
-                            "filter": self._firebase_uid,
+                            "filter": self._user_id,
                         }
                     },
                     "sortModel": [],
